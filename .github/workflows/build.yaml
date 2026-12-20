@@ -223,7 +223,7 @@ jobs:
                       'traceback', 'modversions', 'mismatch', 'died', 'failed', 'missing')
           grep_hits = []
           for p in copied:
-              if not p.endswith('.log') and not p.endswith('.txt'):
+              if not (p.endswith('.log') or p.endswith('.txt') or p.endswith('.diff')):
                   continue
               try:
                   fl = open(p, errors='replace').read().splitlines()

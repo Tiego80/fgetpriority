@@ -484,10 +484,13 @@ assert_kernel_configs() {
   require_config_line 'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y'
   require_config_line 'CONFIG_KSU_SUSFS_SUS_MAP=y'
   require_config_line 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y'
-  # Toolchain assertions (clang r383902 = 11.0.1, lld):
-  require_config_line 'CONFIG_CC_IS_CLANG=y'
-  require_config_line 'CONFIG_CLANG_VERSION=110001'
-  require_config_line 'CONFIG_LD_IS_LLD=y'
+  # Note on compiler identity: OSS kbuild Makefile sets CC = $(CROSS_COMPILE)gcc for
+  # `make a05m_defconfig`/`olddefconfig` (same as production), so .config's compiler
+  # variables reflect $(CROSS_COMPILE)gcc unless LLVM=1/CC=... is passed on make's
+  # command line (which production did for `make Image`, and we do for modules_prepare,
+  # Image and external LKM builds so compilation uses clang r383902 / lld).
+  # Production verified clang r383902 (11.0.1) via `clang --version` (our toolchain phase
+  # hard-asserts that too), never via hard CONFIG_CC_IS_CLANG assertions.
   # Production board/parity overrides (same Kconfig-existence tolerance as production):
   require_prod_board_config 'CONFIG_DEBUG_KERNEL=y'
   require_prod_board_config 'CONFIG_EXT4_FS=y'
@@ -561,14 +564,19 @@ cmd_configure() {
   )
 
   assert_kernel_configs
-  grep -E '^(CONFIG_MODULES=|CONFIG_MODVERSIONS=|CONFIG_KSU=|CONFIG_KSU_MANUAL_HOOK=|# CONFIG_KSU_(KPROBES_HOOK|SYSCALL_TABLE_HOOK)|# CONFIG_KPROBES|# CONFIG_KRETPROBES|CONFIG_KSU_SUSFS|CONFIG_KALLSYMS|CONFIG_DEBUG_KERNEL=)' "$KOUT/.config" | tee "$LOG_DIR/effective-config-snippet.txt"
+  write_effective_config_snippet
+}
 
-  # If the original production Image artifact could be downloaded in this job,
-  # compare our prepared .config with the config embedded in THAT exact Image.
-  # A non-zero REF_IMAGE_MATCH is reported honestly in build-info / summary (and
-  # does not block building the LKM, which is separately verified by vermagic,
-  # Module.symvers CRCs and assert_kernel_configs).
+write_effective_config_snippet() {
+  grep -E '^(CONFIG_MODULES=|CONFIG_MODVERSIONS=|CONFIG_KSU=|CONFIG_KSU_MANUAL_HOOK=|# CONFIG_KSU_(KPROBES_HOOK|SYSCALL_TABLE_HOOK)|# CONFIG_KPROBES|# CONFIG_KRETPROBES|CONFIG_KSU_SUSFS|CONFIG_KALLSYMS|CONFIG_DEBUG_KERNEL=)' "$KOUT/.config" | tee "$LOG_DIR/effective-config-snippet.txt"
+}
+
+# Compare our final synced .config (after the Image build, same point at which prod's
+# Image embedded IKCONFIG) against the config embedded in the reference phone Image
+# (size 34535424 / sha256 8594fb3b...). Reported honestly in build-info / summary.
+compare_reference_image() {
   REF_IMAGE_MATCH=0
+  FOUND_REF_IMAGE=""
   find_reference_image || true
   if [[ -z "${FOUND_REF_IMAGE:-}" && -d "$REF_DIR" ]] && find "$REF_DIR" -type f -print -quit | grep -q .; then
     echo "NOTE: reference artifact download ran, but no member matched exact size $REF_IMAGE_SIZE / sha256 $REF_IMAGE_SHA256."
@@ -593,10 +601,10 @@ sys.exit(1 if diff else 0)
 PY
       then
         REF_IMAGE_MATCH=1
-        echo "PASS: prepared .config matches the config embedded in reference Image sha256=$REF_IMAGE_SHA256"
+        echo "PASS: final synced .config matches the config embedded in reference Image sha256=$REF_IMAGE_SHA256"
       else
         REF_IMAGE_MATCH=0
-        echo "NOTE: prepared .config differs from reference Image embedded config (see ref-config.diff); key LKM configs were already verified."
+        echo "NOTE: prepared .config differs from reference Image embedded config (see ref-config.diff); LKM-critical KALLSYMS/MODVERSIONS/KPROBES-off configs were asserted separately."
         cat "$KOUT/ref-config.diff" || true
       fi
     else
@@ -712,6 +720,9 @@ cmd_image() {
     echo "Target phone Image size (reference): $REF_IMAGE_SIZE"
     echo "Target phone Image sha256 (reference): $REF_IMAGE_SHA256"
   } > "$LOG_DIR/image-identity.txt"
+  assert_kernel_configs
+  write_effective_config_snippet
+  compare_reference_image
 }
 
 cmd_module() {
