@@ -1,2 +1,16 @@
 ko/
 *.zip
+dist/
+a05m-recipe/
+reference-kernel/
+reference-kernel-Image.bin
+out/
+kernel/*.o
+kernel/*.ko
+kernel/*.mod
+kernel/*.mod.c
+kernel/Module.symvers
+kernel/modules.order
+kernel/.tmp_versions/
+kernel/.*.cmd
+__pycache__/
