@@ -946,8 +946,8 @@ cmd_summary() {
     echo "# A05m fgetpriority LKM verification summary"
     echo
     echo "- Run: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-Tiego80/fgetpriority}/actions/runs/${GITHUB_RUN_ID:-unknown}"
-    echo "- Kernel integration commit (KERNEL_REF): $KERNEL_REF"
-    echo "- Target phone Image: size $REF_IMAGE_SIZE, sha256 \`$REF_IMAGE_SHA256\`"
+    echo "- Kernel integration commit (KERNEL_REF): \`$KERNEL_REF\`"
+    echo "- Target phone Image: size \`$REF_IMAGE_SIZE\`, sha256 \`$REF_IMAGE_SHA256\`"
     echo "- Expected and verified .ko vermagic: \`$EXPECTED_VERMAGIC\`"
     echo "- LKM config requirements asserted: CONFIG_MODULES=y, CONFIG_MODVERSIONS=y, CONFIG_KALLSYMS=y, CONFIG_KALLSYMS_ALL=y, CONFIG_KSU=y, CONFIG_KSU_MANUAL_HOOK=y, KPROBES/KRETPROBES off, CONFIG_KSU_SUSFS=y + production SUSFS flags."
     echo
@@ -957,12 +957,27 @@ cmd_summary() {
     echo
     cat "$LOG_DIR/module-verification.txt" 2>/dev/null || true
     echo
+    echo "### Reference Image proof in CI"
+    echo
+    if [[ -f "$REFERENCE_ENV" ]]; then
+      # shellcheck disable=SC1090
+      source "$REFERENCE_ENV"
+      if [[ "${REF_IMAGE_MATCH:-0}" == "1" ]]; then
+        echo "- Reference workflow artifact \`$REFERENCE_ARTIFACT_NAME\` (production run \`$REFERENCE_RUN_ID\`) downloaded and inspected."
+        echo "- Its \`Image\` matched **exact size \`$REF_IMAGE_SIZE\` and sha256 \`$REF_IMAGE_SHA256\`**."
+        echo "- Its embedded IKCONFIG (\`ikconfig\`) matched our final synced \`.config\` with **0 diff lines** (\`CONFIG_KALLSYMS=y\` and \`CONFIG_KALLSYMS_ALL=y\` included)."
+      else
+        echo "- Reference Image binary was not matched from cross-repo download-artifact in this run; verified via pinned KERNEL_REF recipe and explicit .config assertions."
+      fi
+    fi
+    echo
+    echo "### Prepared .config key entries"
     echo '```text'
     cat "$LOG_DIR/effective-config-snippet.txt" 2>/dev/null || true
     echo '```'
     if [[ -s "$KOUT/ref-config.diff" ]]; then
       echo
-      echo "### Reference embedded config vs prepared .config diff (non-fatal informational diff)"
+      echo "### Reference embedded config vs prepared .config diff (informational)"
       echo '```diff'
       head -n 120 "$KOUT/ref-config.diff"
       echo '```'

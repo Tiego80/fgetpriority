@@ -208,12 +208,13 @@ jobs:
               except OSError:
                   pass
 
+          sha_shown = os.environ.get('COMMENT_SHA') or os.environ['GITHUB_SHA']
           lines = [
               '<!-- a05m-lkm-ci-diagnostics -->',
               '## A05m LKM CI failed — diagnostics',
               '',
               f"- Run: {os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
-              f"- Commit: {os.environ['GITHUB_SHA']}",
+              f"- Commit: {sha_shown}",
           ]
           cur = os.path.join(log_dir, 'current-phase')
           if os.path.isfile(cur):
