@@ -1,103 +1,339 @@
-name: Build
+name: Build A05m 4.19.191 LKM
+
+# Builds ONLY for the exact Samsung Galaxy A05m (SM-A055F) non-GKI Image from
+# Tiego80/kernel_samsung_a05m@3efdbc5cbc23a8b955d71b023ce0611fcf911bfa.
+# Stock GKI DDK KMI builds (android12-5.10 ... android17-6.18) are intentionally
+# not run here: those .ko files do not load on this phone.
 
 on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Create an A05m-specific GitHub release with the flashable module zip'
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: 'Release tag when publish_release=true (default: sm-a055f-4.19.191-v<module version>)'
+        required: false
+        default: ''
+        type: string
+      post_report:
+        description: 'Post a verification report as a commit comment (automation aid)'
+        required: false
+        default: false
+        type: boolean
   push:
     branches: [ master ]
     paths:
-      - 'module/module.prop'
-
-  # Allows you to run this workflow manually from the Actions tab
-  workflow_dispatch:
-
+      - '.github/workflows/build.yaml'
+      - 'kernel/**'
+      - 'module/**'
   pull_request:
+    paths:
+      - '.github/workflows/build.yaml'
+      - 'kernel/**'
+      - 'module/**'
 
 jobs:
   build:
-    name: 'Build module by using DDK'
+    name: Linux 4.19.191 SM-A055F (OSS CXF4 + KSUN/SUSFS) LKM and module ZIP
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        kmi: [
-          android12-5.10,
-          android13-5.10,
-          android13-5.15,
-          android14-5.15,
-          android14-6.1,
-          android15-6.6,
-          android16-6.12,
-          android17-6.18,
-        ]
-    container:
-      image: ghcr.io/ylarod/ddk:${{ matrix.kmi }}
-    if: ${{ !startsWith(github.event.head_commit.message, '[skip ci]') }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          submodules: 'recursive'
-          fetch-depth: 0
-
-      - name: Build for ${{ matrix.kmi }}
-        run: |
-            cd kernel/
-            export KDIR=$KERNEL_SRC
-            make -f Makefile.ddk modules
-            llvm-strip -d fgetpriority.ko
-            mv fgetpriority.ko ${{ matrix.kmi }}_arm64_fgetpriority.ko
-
-      - name: Upload ${{ matrix.kmi }}
-        uses: actions/upload-artifact@v7
-        with:
-          archive: false
-          name: "${{ matrix.kmi }}_arm64_fgetpriority.ko"
-          path: kernel/${{ matrix.kmi }}_arm64_fgetpriority.ko
-          if-no-files-found: error
-
-  merge:
-    name: Create and upload module ZIP
-    runs-on: ubuntu-latest
-    needs: build
+    timeout-minutes: 120
     permissions:
-      contents: write
+      contents: write # only used by failure/requested-report commit comments
+      actions: read
+    env:
+      RECIPE_DIR: ${{ github.workspace }}/a05m-recipe
+
     steps:
-      - name: Checkout
+      - name: Checkout fgetpriority source
         uses: actions/checkout@v7
         with:
-          submodules: 'recursive'
-          fetch-depth: 0
+          fetch-depth: 1
 
-      - name: Download artifacts
+      - name: Checkout pinned kernel reconstruction recipe (KERNEL_REF)
+        uses: actions/checkout@v7
+        with:
+          repository: Tiego80/kernel_samsung_a05m
+          ref: 3efdbc5cbc23a8b955d71b023ce0611fcf911bfa
+          path: a05m-recipe
+          fetch-depth: 1
+
+      - name: Optionally fetch original phone Image artifact for direct config proof
+        id: reference_artifact
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: "*_arm64_fgetpriority.ko"
-          path: module/ko
-          merge-multiple: true
+          name: samsung-a05m-OSS-CXF4-ksun-susfs-v8-wifi-bt-fix
+          path: reference-kernel
+          repository: Tiego80/kernel_samsung_a05m
+          run-id: 50322630170
+          github-token: ${{ github.token }}
 
-      - name: Create module ZIP
-        id: zip
+      - name: Show reference artifact download status
         run: |
-            cd module/
-            VERSION=$(grep version= module.prop | cut -f2 -d=)
-            echo VERSION=$VERSION >> $GITHUB_OUTPUT
-            zip -r fgetpriority_$VERSION.zip *
+          echo "Reference download step outcome: ${{ steps.reference_artifact.outcome }}"
+          find reference-kernel -maxdepth 5 -type f -printf '%p (%s bytes)\n' 2>/dev/null || true
 
-      - name: Upload module ZIP
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h "$GITHUB_WORKSPACE" /tmp
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison flex gcc g++ git make perl python3 zip unzip xz-utils kmod \
+            lz4 lzop libelf-dev libssl-dev libncurses-dev device-tree-compiler libfdt-dev rsync
+
+      - name: Cache pinned toolchains
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kernel-toolchains
+          key: ${{ runner.os }}-a05m-clang-r383902-gcc-14.2-v1
+          restore-keys: |
+            ${{ runner.os }}-a05m-clang-r383902-
+
+      - name: Download/verify clang r383902 and Arm GNU GCC 14.2
+        run: bash kernel/build_a05m.sh toolchain
+
+      - name: Reconstruct exact kernel source and root stack
+        run: bash kernel/build_a05m.sh reconstruct
+
+      - name: Configure a05m_defconfig and production overrides (KALLSYMS_ALL=y)
+        run: bash kernel/build_a05m.sh configure
+
+      - name: modules_prepare and pre-Image LKM compile preflight
+        run: bash kernel/build_a05m.sh preflight
+
+      - name: Build matching kernel Image and Module.symvers (MODVERSIONS=y)
+        run: bash kernel/build_a05m.sh image
+
+      - name: Build fgetpriority.ko and verify vermagic and symbol CRCs
+        run: bash kernel/build_a05m.sh module
+
+      - name: Package flashable Magisk/KernelSU module ZIP
+        id: pkg
+        run: bash kernel/build_a05m.sh package
+
+      - name: Write build summary
+        run: bash kernel/build_a05m.sh summary
+
+      - name: Upload raw fgetpriority.ko artifact
+        id: upload_ko
         uses: actions/upload-artifact@v7
         with:
+          name: SM-A055F-4.19.191_arm64_fgetpriority.ko
+          path: ${{ steps.pkg.outputs.ko_path }}
           archive: false
-          name: fgetpriority_${{ steps.zip.outputs.VERSION }}
-          path: module/fgetpriority_${{ steps.zip.outputs.VERSION }}.zip
           if-no-files-found: error
+          retention-days: 30
 
-      - name: Upload to GitHub releases
-        if: github.event_name != 'pull_request'
+      - name: Upload flashable module ZIP artifact
+        id: upload_zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pkg.outputs.zip_name }}.zip
+          path: ${{ steps.pkg.outputs.zip_path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Add uploaded artifact links to summary
+        run: |
+          {
+            echo
+            echo "### Uploaded Actions artifacts"
+            echo "- Direct .ko file: \`${{ steps.pkg.outputs.ko_name }}\` — [download artifact](${{ steps.upload_ko.outputs.artifact-url }}) (sha256 digest \`${{ steps.upload_ko.outputs.artifact-digest }}\`)"
+            echo "- Flashable Magisk/KernelSU module zip: \`$(basename "${{ steps.pkg.outputs.zip_path }}")\` (uploaded unarchived via archive=false) — [download artifact](${{ steps.upload_zip.outputs.artifact-url }}) (artifact digest \`${{ steps.upload_zip.outputs.artifact-digest }}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post verification report comment
+        if: ${{ success() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.post_report)) }}
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          body = open(os.path.join(os.environ['RUNNER_TEMP'], 'a05m-lkm-logs', 'verification-report.md'), encoding='utf-8').read()
+          body = '<!-- a05m-lkm-ci-report -->\n' + body[:50000]
+          sha = os.environ.get('COMMENT_SHA') or os.environ['GITHUB_SHA']
+          url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/commits/{sha}/comments"
+          req = urllib.request.Request(url, data=json.dumps({'body': body}).encode(), method='POST', headers={
+              'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
+              'Accept': 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+          })
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  print('Posted report comment:', r.status)
+          except Exception as e:
+              print('Could not post report comment (non-fatal):', e)
+          PY
+
+      - name: Publish failure diagnostics to commit comment (machine-readable API path)
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import glob, json, os, shutil, urllib.request
+
+          ws = os.environ['GITHUB_WORKSPACE']
+          rt = os.environ.get('RUNNER_TEMP', '/tmp')
+          log_dir = os.path.join(rt, 'a05m-lkm-logs')
+          diag = os.path.join(ws, 'ci-diagnostics')
+          os.makedirs(diag, exist_ok=True)
+
+          files = sorted(glob.glob(os.path.join(log_dir, '*')) +
+                         glob.glob(os.path.join(ws, 'out', '*.log')) +
+                         [os.path.join(ws, 'out', '.config'),
+                          os.path.join(ws, 'out', 'ref-config.diff')])
+          seen = set()
+          copied = []
+          for p in files:
+              if not os.path.isfile(p) or p in seen:
+                  continue
+              seen.add(p)
+              dest = os.path.join(diag, os.path.basename(p))
+              try:
+                  shutil.copyfile(p, dest)
+                  copied.append(dest)
+              except OSError:
+                  pass
+
+          lines = [
+              '<!-- a05m-lkm-ci-diagnostics -->',
+              '## A05m LKM CI failed — diagnostics',
+              '',
+              f"- Run: {os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+              f"- Commit: {os.environ['GITHUB_SHA']}",
+          ]
+          cur = os.path.join(log_dir, 'current-phase')
+          if os.path.isfile(cur):
+              lines.append(f"- Last CI phase: `{open(cur).read().strip()}`")
+
+          error_re = ('error:', 'fatal error', 'undefined!', 'has no crc', 'error ', '***',
+                      'traceback', 'modversions', 'mismatch', 'died', 'failed', 'missing')
+          grep_hits = []
+          for p in copied:
+              if not p.endswith('.log') and not p.endswith('.txt'):
+                  continue
+              try:
+                  fl = open(p, errors='replace').read().splitlines()
+              except OSError:
+                  continue
+              for ln in fl:
+                  low = ln.lower()
+                  if any(k in low for k in error_re) and len(ln.strip()) < 800:
+                      grep_hits.append(f"{os.path.basename(p)}: {ln}")
+          if grep_hits:
+              lines += ['', '### Filtered error/failure lines (tail)', '', '```text']
+              lines += [l[:900] for l in grep_hits[-110:]]
+              lines += ['```']
+
+          # Show the tail of the most informative logs (phase log, build/modpost/configure logs).
+          order = []
+          if os.path.isdir(log_dir):
+              logs = [p for p in glob.glob(os.path.join(log_dir, 'phase-*.log'))]
+              logs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+              order += logs[:1]
+          for rel in ['out/lkm-build.log', 'out/lkm-preflight.log', 'out/build.log', 'out/configure.log', 'out/modules-prepare.log']:
+              p = os.path.join(ws, rel)
+              if os.path.isfile(p) and p not in order:
+                  order.append(p)
+          for p in order:
+              content = open(p, errors='replace').read().splitlines()
+              lines += ['', f"### Tail: `{os.path.relpath(p, ws)}` ({len(content)} lines total)", '', '```text']
+              lines += [l[:1000] for l in content[-70:]]
+              lines += ['```']
+              if len('\n'.join(lines)) > 48000:
+                  break
+          body = '\n'.join(lines)
+          if len(body) > 57000:
+              body = body[:12000] + '\n\n...[middle truncated]...\n\n' + body[-44000:]
+          body = body[:57000]
+          with open(os.path.join(diag, 'failure-comment.md'), 'w') as f:
+              f.write(body)
+          try:
+              sha = os.environ.get('COMMENT_SHA') or os.environ['GITHUB_SHA']
+              url = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos/{os.environ['GITHUB_REPOSITORY']}/commits/{sha}/comments"
+              req = urllib.request.Request(url, data=json.dumps({'body': body}).encode(), method='POST', headers={
+                  'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
+                  'Accept': 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+              })
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  print('Posted failure diagnostics comment:', r.status)
+          except Exception as e:
+              print('Could not post failure diagnostics comment:', e)
+          PY
+
+      - name: Upload failure diagnostics artifact
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: a05m-lkm-failure-diagnostics
+          path: ci-diagnostics
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    name: Publish optional A05m-specific release
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built flashable module ZIP
+        uses: actions/download-artifact@v8
+        with:
+          pattern: fgetpriority_*SM-A055F_4.19.191*
+          path: release-files
+          merge-multiple: true
+
+      - name: Resolve release file, tag and title
+        id: rel
+        run: |
+          set -Eeuo pipefail
+          ZIP=$(find release-files -type f -name 'fgetpriority_*_SM-A055F_4.19.191.zip' -print -quit)
+          test -n "$ZIP" && test -s "$ZIP"
+          B=$(basename "$ZIP" .zip)
+          VER=${B#fgetpriority_}
+          VER=${VER%_SM-A055F_4.19.191}
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then TAG="sm-a055f-4.19.191-${VER}"; fi
+          {
+            echo "tag=$TAG"
+            echo "title=fgetpriority $VER for Samsung A05m (SM-A055F) Linux 4.19.191"
+            echo "zip=$ZIP"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload to GitHub release
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          name: ${{ steps.zip.outputs.VERSION }}
-          tag_name: ${{ steps.zip.outputs.VERSION }}
-          body: "${{ github.event.head_commit.message }}"
-          files: |
-            module/fgetpriority_${{ steps.zip.outputs.VERSION }}.zip
+          tag_name: ${{ steps.rel.outputs.tag }}
+          name: ${{ steps.rel.outputs.title }}
+          body: |
+            **Only for Samsung Galaxy A055F (SM-A055F) running the specific non-GKI Image below.**
+
+            - Kernel: Linux 4.19.191 (Samsung OSS `oss-A055FXXS5CXF4` + CXF4 overlay + G85 connectivity + KSUN legacy `e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a` / SUSFS v2.4.0 / SELinux-hide v8)
+            - Kernel integration commit: `3efdbc5cbc23a8b955d71b023ce0611fcf911bfa`
+            - Reference Image size: `34535424` bytes, sha256 `8594fb3b1cde306a8be6087a4b6e5591e2fa8ce33a5540de9cdc41bb3a902878`
+            - Expected vermagic: `4.19.191 SMP preempt mod_unload modversions aarch64`
+
+            Generic GKI builds (`android12-5.10` ... `android17-6.18`) will **not** load on this phone.
+
+            [Workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+          files: ${{ steps.rel.outputs.zip }}
+          fail_on_unmatched_files: true

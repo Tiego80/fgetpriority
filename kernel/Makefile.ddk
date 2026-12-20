@@ -1,16 +1,35 @@
-CONFIG_NAME := FGETPRIORITY
-MODULE_NAME := fgetpriority
+# Out-of-tree build entry point for fgetpriority.ko against a prepared kernel tree.
+#
+# KDIR is the kernel source tree (like /lib/modules/<ver>/build when in-tree), and
+# KOUT is the optional separate kernel output directory (O=...). Pass KOUT when the
+# kernel Image was built out of tree so kbuild uses that tree's .config,
+# generated headers and Module.symvers (required when CONFIG_MODVERSIONS=y).
+CONFIG_NAME ?= FGETPRIORITY
+MODULE_NAME ?= fgetpriority
 obj-$(CONFIG_$(CONFIG_NAME)) += $(MODULE_NAME).o
 $(MODULE_NAME)-m := main.o
 
 export CONFIG_$(CONFIG_NAME)=m
 
+KDIR ?= $(KERNEL_SRC)
+KOUT ?=
+ARCH ?= arm64
+EXTRA_CFLAGS ?= -w
+
 MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+O_ARG = $(if $(strip $(KOUT)),O=$(strip $(KOUT)))
 
 $(info -- KDIR: $(KDIR))
+$(if $(strip $(KOUT)),$(info -- KOUT: $(KOUT)))
 $(info -- MDIR: $(MDIR))
 
+ifeq ($(strip $(KDIR)),)
+$(error Set KDIR to a prepared kernel source tree)
+endif
+
+.PHONY: modules clean
 modules:
-	make -C $(KDIR) M=$(MDIR) EXTRA_CFLAGS="-w" modules
+	$(MAKE) -C "$(KDIR)" $(O_ARG) M="$(MDIR)" ARCH="$(ARCH)" CONFIG_$(CONFIG_NAME)=m EXTRA_CFLAGS="$(EXTRA_CFLAGS)" modules
+
 clean:
-	make -C $(KDIR) M=$(MDIR) clean
+	$(MAKE) -C "$(KDIR)" $(O_ARG) M="$(MDIR)" ARCH="$(ARCH)" clean
